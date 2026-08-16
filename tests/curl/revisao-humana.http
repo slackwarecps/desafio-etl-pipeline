@@ -1,0 +1,10 @@
+@baseUrl = http://localhost:8000
+@cpfDivergente = 111.111.111-11
+@contrato = ../../docIn/EC-2026-000185-entrada.pdf
+
+### Processar contrato com CPF divergente - deve exigir revisão humana
+POST {{baseUrl}}/processar
+Content-Type: multipart/form-data
+
+--form cpf={{cpfDivergente}}
+--form contrato=@{{contrato}}

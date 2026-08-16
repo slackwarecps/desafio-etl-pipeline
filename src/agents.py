@@ -123,6 +123,10 @@ def _coerce(value: Any, expected: str) -> tuple[Any, str | None]:
     return value, None
 
 
+def _digits(value: Any) -> str:
+    return "".join(character for character in str(value or "") if character.isdigit())
+
+
 def validacao(state: PipelineState) -> PipelineState:
     errors: list[str] = []
     columns = state["schema"]["columns"]
@@ -149,6 +153,11 @@ def validacao(state: PipelineState) -> PipelineState:
 
     if not normalized:
         errors.append("Nenhum registro foi extraído.")
+    expected_cpf = state.get("expected_cpf")
+    if expected_cpf and normalized:
+        extracted_cpfs = {_digits(record.get("cpf_cliente")) for record in normalized}
+        if _digits(expected_cpf) not in extracted_cpfs:
+            errors.append("CPF informado na requisição não corresponde ao CPF extraído do contrato.")
     return {
         **state,
         "records": normalized,

@@ -1,34 +1,38 @@
+import json
 from pathlib import Path
 
-import fitz
-
 from src.agents import ingestao, publicacao, validacao
-
-
-def make_pdf(path: Path) -> None:
-    document = fitz.open()
-    page = document.new_page()
-    page.insert_text((72, 72), "Nome: Ana\nDocumento: 123\nValor: 10,50")
-    document.save(path)
-    document.close()
 
 
 def schema_path() -> str:
     return str(Path(__file__).parents[1] / "schemas/output_schema.json")
 
 
-def test_ingestao_ler_pdf_e_schema(tmp_path):
-    pdf = tmp_path / "entrada.pdf"
-    make_pdf(pdf)
-    result = ingestao({"input_path": str(pdf), "schema_path": schema_path()})
+def first_document_path() -> str:
+    return str(Path(__file__).parents[1] / "docIn/EC-2026-000185-entrada.pdf")
+
+
+def load_schema() -> dict:
+    with Path(schema_path()).open(encoding="utf-8") as file:
+        return json.load(file)
+
+
+def test_ingestao_ler_primeiro_documento_e_schema():
+    result = ingestao({"input_path": first_document_path(), "schema_path": schema_path()})
     assert len(result["pages"]) == 1
-    assert result["schema"]["columns"][0]["name"] == "nome"
+    assert result["schema"]["columns"][0]["name"] == "cpf_cliente"
 
 
 def test_validacao_cria_flag_de_revisao():
     result = validacao({
-        "schema": {"columns": [{"name": "nome", "type": "string", "required": True}]},
-        "records": [{"nome": ""}],
+        "schema": load_schema(),
+        "records": [{
+            "numero_contrato": "EC-2026-000185",
+            "nome_cliente": "Rafael Almeida Santos",
+            "data_contrato": "18/08/2026",
+            "data_final": "18/08/2030",
+            "valor_contrato": 12400,
+        }],
     })
     assert result["requires_human_review"] is True
     assert result["validation_errors"]
@@ -36,13 +40,20 @@ def test_validacao_cria_flag_de_revisao():
 
 def test_publicacao_gera_csv_e_relatorio(tmp_path):
     result = publicacao({
-        "input_path": "entrada.pdf",
+        "input_path": first_document_path(),
         "output_dir": str(tmp_path),
-        "schema": {"columns": [{"name": "nome", "type": "string", "required": True}]},
-        "records": [{"nome": "Ana"}],
+        "schema": load_schema(),
+        "records": [{
+            "cpf_cliente": "215.638.470-09",
+            "numero_contrato": "EC-2026-000185",
+            "nome_cliente": "Rafael Almeida Santos",
+            "data_contrato": "18/08/2026",
+            "data_final": "18/08/2030",
+            "valor_contrato": 12400,
+        }],
         "validation_errors": [],
         "requires_human_review": False,
     })
     assert Path(result["output_csv"]).exists()
     assert Path(result["validation_report"]).exists()
-    assert Path(result["output_csv"]).read_text(encoding="utf-8-sig").startswith("nome")
+    assert Path(result["output_csv"]).read_text(encoding="utf-8-sig").startswith("cpf_cliente")

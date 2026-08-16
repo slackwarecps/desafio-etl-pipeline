@@ -1,0 +1,5 @@
+@baseUrl = http://localhost:8000
+
+### Verificar se a API está disponível
+GET {{baseUrl}}/health
+Accept: application/json

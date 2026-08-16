@@ -7,6 +7,8 @@ class PipelineState(TypedDict, total=False):
     input_path: str
     schema_path: str
     output_dir: str
+    expected_cpf: str
+    correlation_id: str  # User-provided correlation ID for tracing
     schema: dict[str, Any]
     pages: list[str]
     records: list[dict[str, Any]]
@@ -15,4 +17,7 @@ class PipelineState(TypedDict, total=False):
     requires_human_review: bool
     output_csv: str
     validation_report: str
-
+    trace_id: str
+    started_at: str
+    finished_at: str
+    duration_ms: float

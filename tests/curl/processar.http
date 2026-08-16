@@ -1,0 +1,19 @@
+@baseUrl = http://localhost:8000
+@cpfValido = 384.729.150-06
+@contrato = ../../docIn/entrada.pdf
+@correlationId = order-12345-abc
+
+### Processar contrato com CPF correto e Correlation ID
+POST {{baseUrl}}/processar
+Content-Type: multipart/form-data
+X-Correlation-ID: {{correlationId}}
+
+--form cpf={{cpfValido}}
+--form contrato=@{{contrato}}
+
+### Processar contrato sem Correlation ID (opcional)
+POST {{baseUrl}}/processar
+Content-Type: multipart/form-data
+
+--form cpf={{cpfValido}}
+--form contrato=@{{contrato}}

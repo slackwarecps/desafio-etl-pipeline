@@ -1,7 +1,31 @@
+# Segredos e configurações locais
 .env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Ambientes Python e caches
+.venv/
+venv/
+env/
 __pycache__/
+*.py[cod]
 .pytest_cache/
-*.pyc
-docIn/*.pdf
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Documentos de entrada e artefatos gerados (podem conter dados pessoais)
+docIn/*
 docOut/*
+output/*
 !docOut/.gitkeep
+
+# Logs, arquivos temporários e configurações do editor
+*.log
+*.tmp
+.DS_Store
+.idea/
+.vscode/
