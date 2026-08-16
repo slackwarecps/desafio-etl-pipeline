@@ -14,21 +14,33 @@ The pipeline consists of 4 sequential agents:
 
 ## Quick Start
 
-### Installation & Setup
+### Installation & Setup (Local)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+# Edit .env with your ANTHROPIC_API_KEY
+```
+
+### Quick Start (Docker + Full Stack)
+```bash
+docker compose up --build
+# API:    http://localhost:8000/docs
+# Jaeger: http://localhost:16686
 ```
 
 Configure `.env`:
-- `ANTHROPIC_API_KEY`: Required for extraction agent (Claude API key)
-- `ANTHROPIC_MODEL`: Defaults to `claude-opus-5-20250805`; can be overridden with any Claude model
+- `ANTHROPIC_API_KEY`: Required for extraction agent (Claude API key, format: `sk-ant-...`)
+- `ANTHROPIC_MODEL`: Defaults to `claude-opus-5`; can be overridden with any Claude model (e.g., `claude-sonnet-5`, `claude-haiku-4-5-20251001`)
 - `INPUT_PDF`: Default input path (optional, can use CLI arg)
 - `SCHEMA_PATH`: Defaults to `schemas/output_schema.json`
+- `OTEL_ENABLED`: Set to `true` to enable OpenTelemetry tracing (default: `false`)
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: Endpoint for OTLP collector (default: `http://localhost:4317`)
 
 ### Running the Pipeline
+
+#### CLI Mode
 ```bash
 # Basic usage
 python main.py --input docIn/entrada.pdf
@@ -38,6 +50,24 @@ python main.py --input docIn/entrada.pdf --schema schemas/custom_schema.json
 
 # With custom output directory
 python main.py --input docIn/entrada.pdf --output-dir my_output/
+
+# With observability enabled
+export OTEL_ENABLED=true
+python main.py --input docIn/entrada.pdf
+```
+
+#### API Mode
+```bash
+# Local (without Docker)
+uvicorn api:app --host localhost --port 8000
+
+# Or via Docker Compose (includes Jaeger + OTEL Collector)
+docker compose up -d
+
+# Test the API
+curl -X POST http://localhost:8000/processar \
+  -F "cpf=384.729.150-06" \
+  -F "contrato=@docIn/entrada.pdf" | jq .
 ```
 
 ### Tests
@@ -154,29 +184,99 @@ See `requirements.txt`:
 
 Note: `reportlab` is used in `scripts/generate_example_contract.py` but not required for pipeline runtime.
 
+## API Endpoints (FastAPI)
+
+**Health Check**:
+```bash
+GET /health
+# Response: {"status": "ok"}
+```
+
+**Process Contract** (multipart/form-data):
+```bash
+POST /processar
+- Form fields:
+  - cpf: string (e.g., "384.729.150-06")
+  - contrato: file (PDF upload)
+
+# Response:
+{
+  "status": "sucesso|revisao_humana",
+  "requires_human_review": boolean,
+  "csv": "/path/to/result.csv",
+  "relatorio_validacao": "/path/to/report.json",
+  "erros": [],
+  "trace_id": "abc123...",
+  "inicio": "2026-08-16T13:21:33...",
+  "fim": "2026-08-16T13:21:37...",
+  "duracao_ms": 4020.32
+}
+```
+
+**Swagger Docs**: `http://localhost:8000/docs`
+
+## Observability & Tracing (OpenTelemetry + Jaeger)
+
+### Stack Overview
+- **API Container** sends traces to **OTEL Collector** (gRPC port 4317)
+- **OTEL Collector** forwards to **Jaeger** (OTLP exporter)
+- **Jaeger UI** at `http://localhost:16686` visualizes traces
+
+### Trace Structure
+Each pipeline execution creates:
+- Root span: `pipeline.orquestracao` (total duration)
+- Child spans: `pipeline.ingestao`, `pipeline.extracao`, `pipeline.validacao`, `pipeline.publicacao`
+- Each span includes: `trace_id`, `inicio`, `fim`, `duracao_ms`, `agente`
+
+### Enabling Observability
+```bash
+# Local (CLI)
+export OTEL_ENABLED=true
+python main.py --input docIn/entrada.pdf
+
+# Docker (automatic via docker-compose.yml)
+docker compose up -d
+# Jaeger at http://localhost:16686
+```
+
+### Viewing Traces
+1. Access Jaeger: http://localhost:16686
+2. Select service: `etl-pdf-csv`
+3. Click "Find Traces"
+4. Or paste `trace_id` from API response into search
+
 ## File Structure
 
 ```
 .
-├── main.py                    # Entry point; CLI argument parsing
-├── requirements.txt           # Python dependencies
-├── .env.example              # Env var template
-├── CLAUDE.md                 # This file
-├── README.md                 # User-facing overview
+├── main.py                         # Entry point; CLI argument parsing
+├── api.py                          # FastAPI server (new)
+├── requirements.txt                # Python dependencies
+├── .env.example                    # Env var template
+├── Dockerfile                      # Container image (new)
+├── docker-compose.yml              # API + OTEL Collector + Jaeger (new)
+├── otel-collector-config.yaml      # OTEL Collector config (new)
+├── CLAUDE.md                       # This file
+├── README.md                       # User-facing overview
 ├── src/
 │   ├── __init__.py
-│   ├── models.py             # PipelineState TypedDict definition
-│   ├── graph.py              # LangGraph workflow builder
-│   └── agents.py             # 4 agents (ingestao, extracao, validacao, publicacao)
+│   ├── models.py                   # PipelineState TypedDict definition
+│   ├── graph.py                    # LangGraph workflow builder
+│   ├── agents.py                   # 4 agents (ingestao, extracao, validacao, publicacao)
+│   └── observability.py            # OpenTelemetry integration (new)
 ├── tests/
-│   └── test_pipeline.py      # Unit tests for 3 agents (ingestao, validacao, publicacao)
+│   ├── test_pipeline.py            # Unit tests for 3 agents
+│   └── curl/                       # HTTP request examples (new)
+│       ├── health.http
+│       ├── processar.http
+│       └── revisao-humana.http
 ├── schemas/
-│   └── output_schema.json    # Example output schema for loan contracts
+│   └── output_schema.json          # Example output schema for loan contracts
 ├── scripts/
-│   └── generate_example_contract.py  # Generates realistic PDF for testing
-├── docIn/                    # Input PDF directory
-├── docOut/                   # Output CSV & report directory
-└── output/                   # Generated PDFs (from scripts)
+│   └── generate_example_contract.py # Generates realistic PDF for testing
+├── docIn/                          # Input PDF directory
+├── docOut/                         # Output CSV & report directory
+└── output/                         # Generated PDFs (from scripts)
 ```
 
 ## Testing Notes
@@ -189,31 +289,75 @@ Note: `reportlab` is used in `scripts/generate_example_contract.py` but not requ
 
 ## Troubleshooting
 
-### FileNotFoundError on PDF
-- Verify file path is correct
-- Check file exists and is readable
-- Ensure `.pdf` extension (case-insensitive check)
+### API / Docker Issues
 
-### PDF is Empty or Has No Pages
-- Validate PDF is not corrupted: try opening in PDF viewer first
-- `fitz.open()` requires a valid, non-empty PDF
+**Port Already in Use (8000, 16686, 4317)**
+```bash
+# Find and kill process
+lsof -i :8000 | grep LISTEN | awk '{print $2}' | xargs kill -9
 
-### Invalid JSON from Extraction
-- Model may have failed to follow instruction; system prompt enforces JSON output
-- Check schema is valid JSON
+# Or use different port
+docker compose -f docker-compose.yml -p my_project up -d
+```
+
+**"Connection refused" to localhost:8000**
+- Ensure API started: `docker compose ps` (check api container is running)
+- Wait 10-15 seconds for container to initialize
+- Check logs: `docker compose logs api`
+
+**"invalid x-api-key"**
+- Verify `ANTHROPIC_API_KEY` in `.env` (not placeholder)
+- Ensure key format is correct: `sk-ant-...`
+- Rebuild API image if changed `.env`: `docker compose build --no-cache api`
+
+**Jaeger empty / no traces appearing**
+- Check `OTEL_ENABLED=true` (automatic in docker-compose.yml)
+- Verify OTEL Collector running: `docker compose ps otel-collector`
+- Check collector logs: `docker compose logs otel-collector`
+- Wait 5-10 seconds for batch processor to flush
+- Make a fresh request to generate new traces
+
+**Docker build fails**
+```bash
+# Clean rebuild
+docker compose down
+docker system prune -a
+docker compose build --no-cache
+docker compose up
+```
+
+### CLI/Local Issues
+
+**FileNotFoundError on PDF**
+- Verify file path is correct (relative to project root)
+- Check file exists and is readable: `ls -la docIn/entrada.pdf`
+- Ensure `.pdf` extension (case-insensitive)
+
+**PDF is Empty or Has No Pages**
+- Validate PDF is not corrupted: try opening in PDF viewer
+- `fitz.open()` requires valid, non-empty PDF
+- Run: `python -c "import fitz; fitz.open('docIn/entrada.pdf'); print('OK')"`
+
+**"Model not found: claude-opus-5-20250805"**
+- Use valid Claude model: `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4-5-20251001`
+- Update `.env`: `ANTHROPIC_MODEL=claude-opus-5`
+
+**Invalid JSON from Extraction**
+- Model may fail to follow JSON instruction
+- Verify schema is valid JSON: `python -m json.tool schemas/output_schema.json`
+- Check `ANTHROPIC_API_KEY` is valid and model ID exists
 - Increase `max_tokens` (currently 4096) if response is truncated
-- Verify `ANTHROPIC_API_KEY` is set and valid
-- Consider reducing schema complexity if model struggles
-- Check Claude model ID is valid (e.g., `claude-opus-5-20250805`)
+- Simplify schema if model struggles
 
 ### Type Coercion Failures
-- Number fields: ensure strings are comma or period formatted (e.g., "10,50" or "10.50")
-- Integer fields: check no decimal points before parsing
-- Boolean fields: must be JSON `true`/`false`, not strings
+- **Number fields**: Use comma or period format (e.g., "10,50" or "10.50")
+- **Integer fields**: No decimal points (e.g., "42", not "42.0")
+- **Boolean fields**: Must be JSON `true`/`false`, not strings
+- **String fields**: Always succeed (pass through as-is)
 
 ### Output Directory Not Created
-- `publicacao()` calls `mkdir(parents=True, exist_ok=True)`, so this is auto-handled
-- If fails, check write permissions for parent directory
+- `publicacao()` auto-creates via `mkdir(parents=True, exist_ok=True)`
+- If fails, check write permissions: `touch docOut/test && rm docOut/test`
 
 ---
 
@@ -227,5 +371,23 @@ Note: `reportlab` is used in `scripts/generate_example_contract.py` but not requ
 - All 4 agents continue to work as designed; only extraction uses the model API
 - See git history for complete diff of changes
 
+## Recent Updates (Aug 2026)
+
+**API & Observability Stack**:
+- Added FastAPI REST endpoint at `/processar` for contract processing
+- Integrated OpenTelemetry tracing with Jaeger visualization
+- Docker Compose setup with API, OTEL Collector, and Jaeger
+- Full observability: traces, spans, logs for all 4 agents
+- HTTP request examples in `tests/curl/` for VS Code REST Client
+
+**CLI & API Parity**:
+- Both CLI and API use same `invoke_pipeline()` function
+- Both support observability (via `OTEL_ENABLED` env var)
+- API adds multipart file upload and HTTP response envelope
+- Both generate identical CSV, reports, and trace data
+
+---
+
 **Last Updated**: 2026-08-16  
-**Language**: Portuguese (PT-BR) code comments & error messages; English architecture docs
+**Language**: Portuguese (PT-BR) code comments & error messages; English architecture docs  
+**Status**: Production-ready with full observability stack
