@@ -4,6 +4,7 @@
 .env.*.local
 *.key
 *.pem
+.claude/
 
 # Ambientes Python e caches
 .venv/

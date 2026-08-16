@@ -90,6 +90,22 @@ This generates a realistic loan contract PDF in `output/pdf/` and copies it to `
 
 ## Architecture & Data Flow
 
+### Multi-Service Architecture
+The pipeline consists of two cooperating services:
+
+1. **Main API** (`api.py`): Orchestrates PDF processing pipeline via LangGraph
+   - Handles multipart form submissions (PDF + CPF)
+   - Generates `trace_id` and `correlation_id` for request tracking
+   - Propagates trace headers to validation service
+   - Returns CSV path, validation report, and trace metadata
+
+2. **Validation Service** (`validation_service.py`): Demonstrates service graph tracing
+   - Validates extracted records against business rules (CPF length, contract value limits)
+   - Validates CPF format and uniqueness constraints
+   - Receives and forwards trace/correlation headers
+   - Appears as separate service in Jaeger "System Architecture" view
+   - Run on port 8001 (default) for local integration testing
+
 ### Pipeline State (TypedDict)
 Defined in `src/models.py::PipelineState`. State flows through all 4 agents:
 - **Input fields** (set by main/CLI): `input_path`, `schema_path`, `output_dir`
@@ -172,6 +188,118 @@ Validation rules:
 3. Run pipeline: `python main.py --input docIn/your_file.pdf`
 4. Check output in `docOut/` and validation report for errors
 
+## Multi-Service Development
+
+### Understanding the Validation Service
+
+`validation_service.py` is a standalone FastAPI application that demonstrates how to integrate a secondary microservice into the observability stack. It provides two endpoints:
+
+- **POST `/validar-registros`**: Validates extracted records (CPF, contract value, contract number) against business rules
+- **POST `/validar-cpf`**: Performs detailed CPF validation (format, digit count, repeated digits)
+
+Both endpoints accept and forward `x-trace-id` and `x-correlation-id` headers, enabling distributed tracing across services.
+
+### Running Validation Service Locally
+
+**Terminal 1** - Start validation service:
+```bash
+python validation_service.py
+# Listens on http://localhost:8001
+```
+
+**Terminal 2** - Start main API:
+```bash
+export OTEL_ENABLED=true
+uvicorn api:app --reload --port 8000
+```
+
+**Terminal 3** - Start OTEL Collector and Jaeger (optional, for visualization):
+```bash
+docker run -d \
+  --name otel-collector \
+  -p 4317:4317 \
+  -p 16686:16686 \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+### Testing Multi-Service Tracing
+
+**Send a request with correlation_id**:
+```bash
+CORR_ID="550e8400-e29b-41d4-a716-446655440000"
+curl -X POST http://localhost:8000/processar \
+  -H "correlationId: $CORR_ID" \
+  -F "cpf=384.729.150-06" \
+  -F "contrato=@docIn/entrada.pdf" | jq .
+```
+
+**View trace in Jaeger**:
+1. Open http://localhost:16686
+2. Service dropdown: select `etl-pdf-csv`
+3. Find the trace (look for your `correlation_id`)
+4. Expand trace to see:
+   - Root span: `pipeline.orquestracao` (main API)
+   - Child spans: `pipeline.ingestao`, `pipeline.extracao`, `pipeline.validacao`, `pipeline.publicacao`
+   - Each span shows `correlation_id` attribute
+
+**Integration Testing Checklist**:
+- [ ] Both services start without errors
+- [ ] API health check: `curl http://localhost:8000/health`
+- [ ] Validation service health check: `curl http://localhost:8001/health`
+- [ ] Send request with custom `correlationId` header
+- [ ] Verify `correlation_id` in API response matches header
+- [ ] Check Jaeger trace has both services in dependency graph
+- [ ] Confirm span attributes include `correlation_id` and `trace_id`
+
+### Calling Validation Service from Main API
+
+The main API (in `api.py`) can call the validation service using the trace propagation pattern:
+
+```python
+import httpx
+from src.observability import get_trace_id, get_correlation_id
+
+async def call_validation_service(cpf: str, valor: float) -> dict:
+    """Call validation service with trace headers"""
+    headers = {
+        "x-trace-id": get_trace_id(),
+        "x-correlation-id": get_correlation_id(),
+    }
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            "http://localhost:8001/validar-registros",
+            json={"cpf_cliente": cpf, "valor_contrato": valor},
+            headers=headers,
+        )
+    return response.json()
+```
+
+### Docker Compose with Validation Service
+
+To run both services in Docker (optional enhancement):
+
+```yaml
+# docker-compose.override.yml (extend docker-compose.yml)
+services:
+  validation-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.validation
+    ports:
+      - "8001:8001"
+    environment:
+      OTEL_ENABLED: "true"
+      OTEL_SERVICE_NAME: validation-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on:
+      - otel-collector
+```
+
+Then run:
+```bash
+docker compose -f docker-compose.yml -f docker-compose.override.yml up
+```
+
 ## Dependencies & Versions
 
 See `requirements.txt`:
@@ -198,6 +326,8 @@ POST /processar
 - Form fields:
   - cpf: string (e.g., "384.729.150-06")
   - contrato: file (PDF upload)
+- Optional headers:
+  - correlationId: UUID for request tracking (auto-generated if omitted)
 
 # Response:
 {
@@ -207,11 +337,29 @@ POST /processar
   "relatorio_validacao": "/path/to/report.json",
   "erros": [],
   "trace_id": "abc123...",
+  "correlation_id": "123e4567-e89b-12d3-a456-426614174000",
   "inicio": "2026-08-16T13:21:33...",
   "fim": "2026-08-16T13:21:37...",
   "duracao_ms": 4020.32
 }
 ```
+
+### Trace Propagation & Correlation ID
+
+The API automatically generates a **trace_id** (distributed tracing ID) and **correlation_id** (business correlation identifier) for each request:
+
+- **trace_id**: OpenTelemetry span ID, links all spans across main API → validation service → Jaeger
+- **correlation_id**: Business transaction ID, passed via `correlationId` header; auto-generated if omitted
+
+**Example with custom correlation_id**:
+```bash
+curl -X POST http://localhost:8000/processar \
+  -H "correlationId: 123e4567-e89b-12d3-a456-426614174000" \
+  -F "cpf=384.729.150-06" \
+  -F "contrato=@docIn/entrada.pdf"
+```
+
+Both IDs appear in the API response and span attributes in Jaeger, enabling end-to-end request tracing.
 
 **Swagger Docs**: `http://localhost:8000/docs`
 
@@ -240,22 +388,38 @@ docker compose up -d
 ```
 
 ### Viewing Traces
+
+**Single Service (main API only)**:
 1. Access Jaeger: http://localhost:16686
 2. Select service: `etl-pdf-csv`
 3. Click "Find Traces"
 4. Or paste `trace_id` from API response into search
+
+**Multi-Service Traces (main API + validation service)**:
+1. Send request to API with validation service running (see Multi-Service Development section below)
+2. In Jaeger, select either `etl-pdf-csv` or `validation-service` from dropdown
+3. View "Service Graph" tab to see dependencies between services
+4. Trace details show how `correlation_id` is propagated through both services
+5. Each service appears as separate node in architecture graph
+
+**Trace Header Propagation**:
+- Main API generates `trace_id` and `correlation_id`
+- Passes both headers to validation service via HTTP calls
+- Jaeger correlates spans across services using `trace_id`
+- Business logic can use `correlation_id` for request matching
 
 ## File Structure
 
 ```
 .
 ├── main.py                         # Entry point; CLI argument parsing
-├── api.py                          # FastAPI server (new)
+├── api.py                          # FastAPI server; orchestrates PDF pipeline
+├── validation_service.py           # Separate validation microservice; demonstrates service graph tracing
 ├── requirements.txt                # Python dependencies
 ├── .env.example                    # Env var template
-├── Dockerfile                      # Container image (new)
-├── docker-compose.yml              # API + OTEL Collector + Jaeger (new)
-├── otel-collector-config.yaml      # OTEL Collector config (new)
+├── Dockerfile                      # Container image (for main API)
+├── docker-compose.yml              # API + OTEL Collector + Jaeger (main services)
+├── otel-collector-config.yaml      # OTEL Collector config
 ├── CLAUDE.md                       # This file
 ├── README.md                       # User-facing overview
 ├── src/
@@ -263,17 +427,18 @@ docker compose up -d
 │   ├── models.py                   # PipelineState TypedDict definition
 │   ├── graph.py                    # LangGraph workflow builder
 │   ├── agents.py                   # 4 agents (ingestao, extracao, validacao, publicacao)
-│   └── observability.py            # OpenTelemetry integration (new)
+│   └── observability.py            # OpenTelemetry integration; trace propagation setup
 ├── tests/
 │   ├── test_pipeline.py            # Unit tests for 3 agents
-│   └── curl/                       # HTTP request examples (new)
+│   └── curl/                       # HTTP request examples
 │       ├── health.http
 │       ├── processar.http
 │       └── revisao-humana.http
 ├── schemas/
 │   └── output_schema.json          # Example output schema for loan contracts
 ├── scripts/
-│   └── generate_example_contract.py # Generates realistic PDF for testing
+│   ├── generate_example_contract.py # Generates realistic PDF for testing
+│   └── generate_entrada_variants.py # Generates PDF variants for batch testing
 ├── docIn/                          # Input PDF directory
 ├── docOut/                         # Output CSV & report directory
 └── output/                         # Generated PDFs (from scripts)
@@ -359,6 +524,39 @@ docker compose up
 - `publicacao()` auto-creates via `mkdir(parents=True, exist_ok=True)`
 - If fails, check write permissions: `touch docOut/test && rm docOut/test`
 
+### Multi-Service & Trace Propagation Issues
+
+**Validation Service won't start**
+```bash
+# Check if port 8001 is in use
+lsof -i :8001
+
+# Kill existing process and restart
+python validation_service.py
+```
+
+**correlation_id not appearing in traces**
+- Ensure `OTEL_ENABLED=true` on both services
+- Verify `x-correlation-id` header is passed in requests: `curl -H "x-correlation-id: <uuid>" ...`
+- Check OTEL Collector logs: `docker compose logs otel-collector`
+
+**Service Graph not showing in Jaeger**
+- Both services must send traces to same OTEL Collector (check `OTEL_EXPORTER_OTLP_ENDPOINT`)
+- Both must have `OTEL_ENABLED=true`
+- Wait 5-10 seconds after requests; Jaeger batch processor needs time to flush
+- Refresh browser (Jaeger UI caches service list)
+
+**trace_id mismatch between services**
+- If main API trace differs from validation service trace in Jaeger:
+  - Ensure headers are correctly propagated: check `src/observability.py` for `get_trace_id()` implementation
+  - Verify validation service receives `x-trace-id` header
+  - Check logs: `print(response.headers)` to confirm header passed
+
+**"Connection refused" calling validation service from API**
+- Ensure validation service is running on port 8001: `curl http://localhost:8001/health`
+- Check firewall/network: both services must be on same network
+- In Docker, use service name instead of localhost: `http://validation-service:8001`
+
 ---
 
 ## Recent Migration Notes
@@ -385,6 +583,15 @@ docker compose up
 - Both support observability (via `OTEL_ENABLED` env var)
 - API adds multipart file upload and HTTP response envelope
 - Both generate identical CSV, reports, and trace data
+
+**Trace Propagation & Multi-Service Architecture** (Recent):
+- Added `correlation_id` support for business request tracking
+- Implemented manual trace propagation via HTTP headers (`x-trace-id`, `x-correlation-id`)
+- Added standalone `validation_service.py` microservice for demonstrating service graph tracing
+- Validation service validates extracted records and CPF against business rules
+- Both services share OpenTelemetry integration; traces correlate via `trace_id`
+- Jaeger "Service Graph" view shows dependencies between main API and validation service
+- `correlation_id` parameter auto-generated or passed via `correlationId` header for business tracking
 
 ---
 
