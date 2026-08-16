@@ -1,0 +1,10 @@
+{
+  "columns": [
+    {"name": "cpf_cliente", "type": "string", "required": true},
+    {"name": "numero_contrato", "type": "string", "required": true},
+    {"name": "nome_cliente", "type": "string", "required": true},
+    {"name": "data_contrato", "type": "string", "required": true},
+    {"name": "data_final", "type": "string", "required": true},
+    {"name": "valor_contrato", "type": "number", "required": true}
+  ]
+}
