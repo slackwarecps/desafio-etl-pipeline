@@ -4,8 +4,10 @@ import os
 import uuid
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from opentelemetry import trace
 
 from src.graph import invoke_pipeline
 
@@ -21,6 +23,7 @@ BASE_DIR = Path(__file__).parent
 INPUT_DIR = BASE_DIR / "docIn"
 OUTPUT_DIR = BASE_DIR / "docOut"
 SCHEMA_PATH = BASE_DIR / os.getenv("SCHEMA_PATH", "schemas/output_schema.json")
+VALIDATION_SERVICE_URL = os.getenv("VALIDATION_SERVICE_URL", "http://localhost:8001")
 
 
 @app.get("/health")
@@ -33,7 +36,7 @@ def health() -> dict[str, str]:
 async def processar_contrato(
     cpf: str = Form(...),
     contrato: UploadFile = File(...),
-    x_correlation_id: str | None = Header(None),
+    correlation_id: str | None = Header(None, alias="correlationId"),
 ) -> dict:
     """Recebe CPF, contrato PDF e correlation ID, executa a esteira e retorna os arquivos gerados."""
     if not cpf.strip():
@@ -46,12 +49,39 @@ async def processar_contrato(
     temporary_pdf = INPUT_DIR / f"api_{uuid.uuid4().hex}.pdf"
     try:
         temporary_pdf.write_bytes(await contrato.read())
+
+        # Validar CPF usando serviço de validação (com propagação de trace)
+        try:
+            # Extrair trace_id da span atual para propagação manual
+            current_span = trace.get_current_span()
+            span_context = current_span.get_span_context()
+            trace_id = format(span_context.trace_id, '032x')
+            span_id = format(span_context.span_id, '016x')
+
+            async with httpx.AsyncClient() as client:
+                validation_response = await client.post(
+                    f"{VALIDATION_SERVICE_URL}/validar-cpf",
+                    params={"cpf": cpf},
+                    headers={
+                        # W3C Trace Context para propagação entre serviços
+                        "traceparent": f"00-{trace_id}-{span_id}-01",
+                        # Seu correlation ID customizado
+                        "correlationId": correlation_id or "",
+                    },
+                    timeout=5.0,
+                )
+                if validation_response.status_code != 200:
+                    raise HTTPException(status_code=422, detail="Validação de CPF falhou")
+        except httpx.RequestError:
+            # Validação service não disponível - continuar mesmo assim
+            pass
+
         result = invoke_pipeline({
             "input_path": str(temporary_pdf),
             "schema_path": str(SCHEMA_PATH),
             "output_dir": str(OUTPUT_DIR),
             "expected_cpf": cpf,
-            "correlation_id": x_correlation_id or "",
+            "correlation_id": correlation_id or "",
         })
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

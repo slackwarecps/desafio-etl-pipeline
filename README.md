@@ -148,11 +148,13 @@ O endpoint `POST /processar` recebe multipart/form-data:
 
 - `cpf`: CPF informado pelo solicitante.
 - `contrato`: arquivo PDF do contrato.
+- Header `correlationId`: UUID usado para rastrear a requisição.
 
 Exemplo:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/processar \
+  -H "correlationId: 123e4567-e89b-12d3-a456-426614174000" \
   -F "cpf=384.729.150-06" \
   -F "contrato=@docIn/contrato_emprestimo_consignado_exemplo.pdf"
 ```

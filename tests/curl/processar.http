@@ -1,19 +1,20 @@
 @baseUrl = http://localhost:8000
 @cpfValido = 384.729.150-06
-@contrato = ../../docIn/entrada.pdf
-@correlationId = order-12345-abc
+@contrato = ../../docIn/EC-2026-000185-entrada.pdf
+@correlationId = {{$guid}}
 
 ### Processar contrato com CPF correto e Correlation ID
 POST {{baseUrl}}/processar
 Content-Type: multipart/form-data
-X-Correlation-ID: {{correlationId}}
+correlationId: {{correlationId}}
 
 --form cpf={{cpfValido}}
 --form contrato=@{{contrato}}
 
-### Processar contrato sem Correlation ID (opcional)
+### Processar novamente com um novo Correlation ID
 POST {{baseUrl}}/processar
 Content-Type: multipart/form-data
+correlationId: {{$guid}}
 
 --form cpf={{cpfValido}}
 --form contrato=@{{contrato}}
