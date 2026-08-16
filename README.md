@@ -8,6 +8,18 @@ ingestao -> extracao -> validacao -> publicacao
 
 O mesmo pipeline pode ser executado diretamente pelo CLI ou por uma API FastAPI.
 
+## Motivação e História
+
+Este projeto nasceu como uma **prova de conceito para estudar a certificação CCAF da Anthropic**. A ideia era simples: construir algo prático que unisse conhecimento técnico com expertise do domínio. Como trabalho no setor financeiro há anos processando contratos e empréstimos, decidi trazer essa experiência para o projeto em vez de usar exemplos genéricos — **aproveitar a própria expertise sempre torna o aprendizado mais interessante**.
+
+A arquitetura de **4 agentes orquestrados** representa o "sweet spot" didático: um único agente seria apenas um script Python (sem orquestração), enquanto mais agentes seria over-engineering. Os 4 agentes (Ingestão → Extração → Validação → Publicação) demonstram um fluxo real de processamento de dados.
+
+O diferencial foi integrar **observabilidade centralizada com Jaeger + OpenTelemetry** — não apenas logs no console, mas traçabilidade distribuída como em ambientes produtivos reais. Isso força reflexão sobre microserviços, monitoramento e performance desde o começo.
+
+**O aprendizado principal**: Com IA como code buddy (Claude, Claude Code, e API), foi possível materializar uma ideia complexa em poucas horas — algo que levaria semanas sem essas ferramentas. A mensagem que fica é: **reserve tempo para criar coisas que te dão prazer, prepare-se para certificações fazendo (não só assistindo), e compartilhe o que aprende com a comunidade**.
+
+---
+
 ## Estrutura do projeto
 
 ```text
